@@ -1,10 +1,10 @@
 import os
 import json
-from typing import Optional, Tuple, List, Dict
+from typing import Tuple, Dict
 from configparser import ConfigParser
 import pandas as pd
-import warnings
 
+from src.utils.time_utils import epoch_ms_to_local_naive, utc_to_local_naive
 from src.processing.helper_processing.helper_game_processing import (
     add_missing_goalkeeper_to_events,
     add_scores_to_events,
@@ -15,6 +15,20 @@ from src.processing.helper_processing.helper_game_processing import (
     insert_player_ids,
     calc_goalkeeper_efficiency,
 )
+
+
+PATH_REPOSITORY = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..")
+)
+
+
+def _to_json_value(value):
+    """Serialise numpy scalars written by the pandas based steps."""
+    if hasattr(value, "item"):
+        return value.item()
+    raise TypeError(
+        f"Object of type {type(value).__name__} is not JSON serializable"
+    )
 
 
 class Game:
@@ -33,7 +47,9 @@ class Game:
         os.makedirs(self.path_events, exist_ok=True)
 
         # Load configurations and Sportradar data
-        self.kinexon_config = self._load_config("config_fields_kinexon.cfg")
+        self.kinexon_config = self._load_config(
+            os.path.join(PATH_REPOSITORY, "config_fields_kinexon.cfg")
+        )
         self.dict_sportradar = self._load_sportradar_json()
 
         # Load Kinexon data, prefer Parquet for performance
@@ -116,7 +132,18 @@ class Game:
             ]
         ].rename(columns=self.kinexon_config)
 
-        # Fix for Flensburg where y-coordinates += 12 m
+        # Local time of every sample. The epoch timestamp is unambiguous;
+        # the formatted local time is the fallback (day first: 24.08.2023).
+        if "timestamp" in df_kinexon_cleaned.columns:
+            df_kinexon_cleaned["time"] = epoch_ms_to_local_naive(
+                df_kinexon_cleaned["timestamp"]
+            )
+        else:
+            df_kinexon_cleaned["time"] = pd.to_datetime(
+                df_kinexon_cleaned["time"], dayfirst=True
+            )
+
+        # Flensburg: the Kinexon origin is shifted by 12 m along y
         if (
             self.dict_sportradar["sport_event"]["venue"]["id"]
             == "sr:venue:2009"
@@ -130,69 +157,40 @@ class Game:
         return df_kinexon_cleaned, self.dict_sportradar
 
     def filter_invalid_events(self) -> None:
-        list_events_to_remove = []
-
-        for dict_event in self.dict_sportradar["timeline"]:
-            event_id = dict_event["id"]
-
-            if (
-                # "id_goalkeeper" not in dict_event
-                "competitor" not in dict_event
-                or not "match_time" in dict_event
-            ):
-                # remove events without goalkeeper or competitor from the list
-                list_events_to_remove.append(dict_event)
-                continue
-
-        for event_id in list_events_to_remove:
-            self.dict_sportradar["timeline"] = [
-                dict_event
-                for dict_event in self.dict_sportradar["timeline"]
-                if dict_event["id"] != event_id
-            ]
+        """Keep only timeline events with a competitor and a match time."""
+        self.dict_sportradar["timeline"] = [
+            dict_event
+            for dict_event in self.dict_sportradar["timeline"]
+            if "competitor" in dict_event and "match_time" in dict_event
+        ]
 
     def check_game_data(self) -> None:
+        """Print the offset between the tracking data and match start/end."""
         event_match_start = None
         event_match_end = None
         for dict_event in self.dict_sportradar["timeline"]:
-            # First get the match start and end event
-            event_type = dict_event["type"]
-            if event_type == "match_started":
+            if dict_event["type"] == "match_started":
                 event_match_start = dict_event
-            elif event_type == "match_ended":
+            elif dict_event["type"] == "match_ended":
                 event_match_end = dict_event
 
         if not event_match_start or not event_match_end:
             print("Match start or end event not found.")
             return
 
-        # prnt first raw time and last raw time
-        print(
-            f"First raw time: {self.df_kinexon['time'].iloc[0]} and last raw time: {self.df_kinexon['time'].iloc[-1]}"
-        )
-        # the first entry of the kinexon data should align with the match start event
-        kinexon_start_time = pd.to_datetime(
-            self.df_kinexon["time"].iloc[0], dayfirst=True
-        )
-        # the last entry of the kinexon data should align with the match end event
-        kinexon_end_time = pd.to_datetime(
-            self.df_kinexon["time"].iloc[-1], dayfirst=True
-        )
-
-        difference_match_start = kinexon_start_time - pd.to_datetime(
-            event_match_start["time"]
-        ).replace(tzinfo=None)
-        difference_match_end = kinexon_end_time - pd.to_datetime(
-            event_match_end["time"]
-        ).replace(tzinfo=None)
+        kinexon_start_time = self.df_kinexon["time"].iloc[0]
+        kinexon_end_time = self.df_kinexon["time"].iloc[-1]
+        event_start_time = utc_to_local_naive(event_match_start["time"])
+        event_end_time = utc_to_local_naive(event_match_end["time"])
 
         print(
-            f"Difference between match start and kinexon start: {difference_match_start} with kinexon time: {kinexon_start_time} and event time: {pd.to_datetime(event_match_start['time']).replace(tzinfo=None)}"
+            f"Offset match start: {kinexon_start_time - event_start_time} "
+            f"(Kinexon {kinexon_start_time}, event {event_start_time})"
         )
         print(
-            f"Difference between match end and kinexon end: {difference_match_end} with kinexon time: {kinexon_end_time} and event time: {pd.to_datetime(event_match_end['time']).replace(tzinfo=None)}"
+            f"Offset match end: {kinexon_end_time - event_end_time} "
+            f"(Kinexon {kinexon_end_time}, event {event_end_time})"
         )
-        pass
 
     def create_kinexon_snippets_from_events(self) -> None:
         """
@@ -212,18 +210,9 @@ class Game:
                 )
                 continue
 
-            # Check
-
-            # Extract the event time and create a 15-second window
-            event_time_tagged = pd.to_datetime(dict_event.get("time")).replace(
-                tzinfo=None
-            ) + pd.to_timedelta(2, unit="h")
-            # Start 15 seconds before the event
+            # The scene: 15 seconds of tracking data up to the tagged time
+            event_time_tagged = utc_to_local_naive(dict_event.get("time"))
             event_time_start = event_time_tagged - pd.Timedelta(seconds=15)
-            # Convert Kinexon timestamps to datetime objects
-            self.df_kinexon["time"] = pd.to_datetime(
-                self.df_kinexon["time"], dayfirst=True
-            )
 
             # Find the closest timestamps in the Kinexon data
             idx_start = (
@@ -232,13 +221,13 @@ class Game:
             idx_tagged = (
                 (self.df_kinexon["time"] - event_time_tagged).abs().idxmin()
             )
-            # Extract the Kinexon data for the event and save to CSV
             data_kinexon = self.df_kinexon.loc[idx_start:idx_tagged]
-            if not data_kinexon.empty or len(data_kinexon) > 1:
+            if len(data_kinexon) > 1:
                 data_kinexon.to_csv(path_event, index=False)
                 dict_event["path_kinexon"] = path_event
             else:
                 print(f"\t>>> No snippet data found for event {event_id}.")
+                continue
 
             # Update the event-to-Kinexon path dictionary
             self.dict_kinexon_path_by_event_id[event_id] = dict_event
@@ -260,7 +249,13 @@ class Game:
 
             # Save the Sportradar event to a JSON file
             with open(path_event, "w", encoding="utf-8") as file:
-                json.dump(dict_event, file, ensure_ascii=False, indent=4)
+                json.dump(
+                    dict_event,
+                    file,
+                    ensure_ascii=False,
+                    indent=4,
+                    default=_to_json_value,
+                )
 
         print(f">>> Saved Sportradar data for match {self.match_id}.")
 

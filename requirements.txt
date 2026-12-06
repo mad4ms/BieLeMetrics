@@ -1,22 +1,17 @@
+# Processing pipeline (download, synchronisation, feature extraction)
+numpy>=1.26
+pandas>=2.1
+pyarrow>=14
+scipy>=1.11
+shapely>=2.0
+matplotlib>=3.8
+opencv-python>=4.8
+tqdm>=4.66
+python-dotenv>=1.0
+certifi>=2024.7.4
+urllib3>=2.2
+pyocclient>=0.6
 
-
-# floodlight @ git+https://github.com/mad4ms/floodlight.git
-# sportradar @ git+https://github.com/mad4ms/SportradarAPIs.git
-# bielemetrics_kinexon_api_wrapper @ git+https://github.com/mad4ms/kinexon-api-access-python.git
-pyarrow
-pandas
-numpy
-# pyocclient
-matplotlib
-scikit-learn
-# opencv-python-headless
-shapely
-tqdm
-pytest==8.3.2
-python-dotenv
-pyocclient
-pyarrow
-
-# Local submodules
+# API wrappers, pinned as git submodules (see README)
 -e src/libs_external/api-kinexon
 -e src/libs_external/api-sportradar

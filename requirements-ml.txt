@@ -1,0 +1,8 @@
+# Model training (src/helper_ml/train_xg_model.py and the notebook)
+-r requirements.txt
+scikit-learn>=1.3
+imbalanced-learn>=0.11
+mljar-supervised>=1.1
+jupyter>=1.0
+seaborn>=0.13
+statsmodels>=0.14

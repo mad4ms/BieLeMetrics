@@ -2,22 +2,20 @@ from matplotlib import pyplot as plt
 import numpy as np
 import pandas as pd
 
-from scipy.spatial import voronoi_plot_2d
 from scipy.spatial import Voronoi
 
 # import seaborn as sns
-from typing import List, Tuple, Dict
 import cv2
-import importlib
 
-from shapely.geometry import Polygon, Point
-from matplotlib.collections import PatchCollection
-from matplotlib.patches import Polygon as MplPolygon
-import cv2
+from shapely.geometry import Polygon
 import os
 import sys
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../../"))
+
+PATH_FIELD_IMAGE = os.path.join(
+    os.path.dirname(__file__), "..", "..", "..", "assets", "handballfeld.png"
+)
 
 
 try:
@@ -265,12 +263,8 @@ def plot_event_syncing(event_game: GameEvent):
     plt.figure(figsize=(15, 10))
 
     # Second plot: Visualizing the situation on the field
-    img_name = "./assets/handballfeld.png"
-    img = cv2.imread(img_name)
-    if img is None:
-        img = cv2.imread("../" + img_name)
+    img = cv2.imread(PATH_FIELD_IMAGE)
 
-    scale = img.shape[1] / 40  # Assuming the image width represents 40 meters
     plt.imshow(img, extent=[0, 40, 0, 20])
 
     # Plot thrower, ball, goalkeeper positions
@@ -386,12 +380,7 @@ def render_event(event_game: GameEvent):
     if event_game.event_type not in types_to_render:
         return
 
-    img_name = "./assets/handballfeld.png"
-    # Create empty image
-    img = cv2.imread(img_name)
-    # check if img is None
-    if img is None:
-        img = cv2.imread("../" + img_name)
+    img = cv2.imread(PATH_FIELD_IMAGE)
     plt.imshow(img, extent=[0, 40, 0, 20])
 
     # get image width and height
@@ -418,13 +407,10 @@ def render_event(event_game: GameEvent):
         (img.shape[1], img.shape[0]),
     )
 
-    first_event = False
-
     # group by time in ms
     df_kinexon_grouped = event_game.df_kinexon_event.groupby("time")
 
     for ts, group in df_kinexon_grouped:
-
         img_draw = img.copy()
         # empty image with same shape as img
         img_overlay = np.zeros_like(img_draw)
@@ -590,37 +576,6 @@ def render_event(event_game: GameEvent):
             #         bb,
             #     )
 
-            # Draw angle from ball to goal center
-            if event_game.angle_ball_to_goal is not None:
-
-                angle = event_game.angle_ball_to_goal
-                if event_game.attack_direction == "right":
-                    point_goal_center = (40 * scale, 10 * scale)
-                else:
-                    point_goal_center = (0, 10 * scale)
-
-                point_ball = (ball_x, ball_y)
-
-                # # Draw line from ball to goal center
-                # cv2.line(
-                #     img_overlay,
-                #     point_ball,
-                #     point_goal_center,
-                #     (255, 255, 255),
-                #     2,
-                # )
-
-                # # Draw angle
-                # cv2.putText(
-                #     img_overlay,
-                #     f"{angle:.2f} degrees",
-                #     (int(ball_x + 10), int(ball_y + 10)),
-                #     cv2.FONT_HERSHEY_SIMPLEX,
-                #     0.6,
-                #     (255, 255, 255),
-                #     1,
-                # )
-
             # add weight to overlay
             img_draw = cv2.addWeighted(img_draw, 1, img_overlay, 0.5, 0)
 
@@ -674,9 +629,6 @@ def plot_voronoi_on_image(
     img_draw = np.zeros_like(img)
 
     scale = img.shape[1] / 40  # assuming field length is 40 meters
-
-    # Total list of player positions combining both teams
-    all_player_positions = player_positions_home + player_positions_away
 
     # scale bounding box like so:     scaled_points = [(x * scale, y * scale) for x, y in polygon.exterior.coords]
     bounding_box = Polygon(

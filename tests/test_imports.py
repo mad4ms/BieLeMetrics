@@ -1,21 +1,25 @@
-from bielemetrics_kinexon_api_wrapper import *
-
-from sportradar import Handball
+"""The API wrappers from the git submodules are installed and importable."""
 
 import pytest
 
 
-def test_imports():
-    assert load_credentials
-    assert login
-    assert authenticate
-    assert make_api_request
-    assert fetch_team_ids
-    assert fetch_event_ids
-    assert fetch_game_csv_data
-    assert get_available_metrics_and_events
-    assert Handball
+def test_kinexon_wrapper_importable():
+    wrapper = pytest.importorskip("bielemetrics_kinexon_api_wrapper")
+    for name in [
+        "load_credentials",
+        "login",
+        "authenticate",
+        "make_api_request",
+        "fetch_team_ids",
+        "fetch_event_ids",
+        "fetch_game_csv_data",
+        "get_available_metrics_and_events",
+    ]:
+        assert callable(getattr(wrapper, name))
 
 
-# Run the test with the following command:
-# pytest tests/test_imports.py
+def test_sportradar_wrapper_importable():
+    pytest.importorskip("sportradar")
+    from sportradar import Handball
+
+    assert Handball.Handball

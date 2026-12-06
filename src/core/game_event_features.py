@@ -1,6 +1,8 @@
-import pandas as pd
-from typing import Dict, Any
 import math
+from typing import Any, Dict
+
+import pandas as pd
+from shapely.geometry import MultiPoint, Point
 
 
 class GameEventFeatures:
@@ -73,9 +75,6 @@ class GameEventFeatures:
         self.num_opponents_between_player_and_goal = None
         self.num_opponents_close_to_player = None  # idk, like 1,5m? #TODO
 
-        # home advantage
-        self.home_advantage = None  # Can be 1 or 0
-
         self.abort_reason = ""
 
     def calculate_features(self):
@@ -144,7 +143,10 @@ class GameEventFeatures:
         self.num_opponents_close_to_player = 0
         self.id_nearst_opponent = None
 
-        if not self.data_kinexon_throw.empty:
+        if (
+            not self.data_kinexon_throw.empty
+            and self.throw_player_pos_x is not None
+        ):
             for index, row in self.data_kinexon_throw.iterrows():
                 row["competitor"] = "home" if row["group_id"] == 1 else "away"
 
@@ -179,7 +181,10 @@ class GameEventFeatures:
         self.distance_player_to_nearest_teammate = 50
         self.id_nearest_teammate = None
 
-        if not self.data_kinexon_throw.empty:
+        if (
+            not self.data_kinexon_throw.empty
+            and self.throw_player_pos_x is not None
+        ):
             for index, row in self.data_kinexon_throw.iterrows():
                 row["competitor"] = "home" if row["group_id"] == 1 else "away"
 
@@ -308,97 +313,60 @@ class GameEventFeatures:
     def _calc_number_of_opponents_between_player_and_goal(self):
         """Calculate the number of opponents between the player and the goal"""
 
-        if not self.data_kinexon_throw.empty:
+        row_player = self.data_kinexon_throw[
+            self.data_kinexon_throw["league_id"] == self.id_throw_player
+        ]
 
-            # Find id_player in data_kinexon_throw
-            row_player = self.data_kinexon_throw[
-                self.data_kinexon_throw["league_id"] == self.id_throw_player
-            ]
-
-            # Find players of the other team
-            rows_opponents = self.data_kinexon_throw[
-                self.data_kinexon_throw["group_id"]
-                != row_player["group_id"].values[0]
-            ]
-
-            # Remove the goalkeeper and ball
-            rows_opponents = rows_opponents[
-                (rows_opponents["league_id"] != self.id_goalkeeper)
-                & (rows_opponents["league_id"] != self.id_ball)
-            ]
-
-            # Calculate the angle between the player and the goal
-            _angle_player_to_goal = math.atan2(
-                self.goal_position_y - self.throw_player_pos_y,
-                self.goal_position_x - self.throw_player_pos_x,
-            )
-
-            # Rotate the angle by 90 degrees to get a perpendicular direction
-            _angle_perpendicular = _angle_player_to_goal + math.pi / 2
-
-            # Arm reach of a player: 1 meter
-            reach_player = 1
-
-            # Define two points on either side of the player (1 meter apart) using the perpendicular angle
-            p0 = (
-                self.throw_player_pos_x
-                + reach_player * math.cos(_angle_perpendicular),
-                self.throw_player_pos_y
-                + reach_player * math.sin(_angle_perpendicular),
-            )
-
-            p1 = (
-                self.throw_player_pos_x
-                - reach_player * math.cos(_angle_perpendicular),
-                self.throw_player_pos_y
-                - reach_player * math.sin(_angle_perpendicular),
-            )
-
-            # Define the polygon (triangle) with the two points on the player and the goalposts
-            goal_post_upper = (
-                self.goal_position_x,
-                self.goal_position_y + 1.5,
-            )
-            goal_post_lower = (
-                self.goal_position_x,
-                self.goal_position_y - 1.5,
-            )
-
-            polygon = [p0, p1, goal_post_upper, goal_post_lower]
-
-            # Check if the opponents are inside the polygon
-            self.num_opponents_between_player_and_goal = 0
-            for index, row in rows_opponents.iterrows():
-                if self._is_point_in_polygon(
-                    (row["pos_x"], row["pos_y"]), polygon
-                ):
-                    self.num_opponents_between_player_and_goal += 1
-
-        else:
+        if row_player.empty or self.throw_player_pos_x is None:
             self.abort_reason += "No throw positions:(_calc_number_of_opponents_between_player_and_goal)"
             print("\t> Number of opponents between player and goal: None ❌")
+            return
 
-    def _is_point_in_polygon(self, point, polygon):
-        """Check if a point is inside a polygon using the ray-casting algorithm"""
-        x, y = point
-        n = len(polygon)
-        inside = False
-        p1x, p1y = polygon[0]
+        # Players of the other team without goalkeeper and ball
+        rows_opponents = self.data_kinexon_throw[
+            (
+                self.data_kinexon_throw["group_id"]
+                != row_player["group_id"].values[0]
+            )
+            & (self.data_kinexon_throw["league_id"] != self.id_goalkeeper)
+            & (self.data_kinexon_throw["league_id"] != self.id_ball)
+        ]
 
-        for i in range(1, n + 1):
-            p2x, p2y = polygon[i % n]
-            if y > min(p1y, p2y):
-                if y <= max(p1y, p2y):
-                    if x <= max(p1x, p2x):
-                        if p1y != p2y:
-                            xinters = (y - p1y) * (p2x - p1x) / (
-                                p2y - p1y
-                            ) + p1x
-                        if p1x == p2x or x <= xinters:
-                            inside = not inside
-            p1x, p1y = p2x, p2y
+        # Direction from the player to the goal and its perpendicular
+        _angle_player_to_goal = math.atan2(
+            self.goal_position_y - self.throw_player_pos_y,
+            self.goal_position_x - self.throw_player_pos_x,
+        )
+        _angle_perpendicular = _angle_player_to_goal + math.pi / 2
 
-        return inside
+        # Arm reach of a player: 1 meter on either side
+        reach_player = 1
+        offset_x = reach_player * math.cos(_angle_perpendicular)
+        offset_y = reach_player * math.sin(_angle_perpendicular)
+
+        # Area between the player's reach and the two goal posts
+        area_shot = MultiPoint(
+            [
+                (
+                    self.throw_player_pos_x + offset_x,
+                    self.throw_player_pos_y + offset_y,
+                ),
+                (
+                    self.throw_player_pos_x - offset_x,
+                    self.throw_player_pos_y - offset_y,
+                ),
+                (self.goal_position_x, self.goal_position_y + 1.5),
+                (self.goal_position_x, self.goal_position_y - 1.5),
+            ]
+        ).convex_hull
+
+        self.num_opponents_between_player_and_goal = int(
+            sum(
+                area_shot.covers(Point(row["pos_x"], row["pos_y"]))
+                for _, row in rows_opponents.iterrows()
+                if not (pd.isna(row["pos_x"]) or pd.isna(row["pos_y"]))
+            )
+        )
 
     def get_features(self):
         return {
@@ -414,7 +382,6 @@ class GameEventFeatures:
             "angle_ball_to_goal": self.angle_ball_to_goal,
             "num_opponents_between_player_and_goal": self.num_opponents_between_player_and_goal,
             "num_opponents_close_to_player": self.num_opponents_close_to_player,
-            "home_advantage": self.home_advantage,
             "speed_player": self.speed_player,
             "speed_ball": self.speed_ball,
         }

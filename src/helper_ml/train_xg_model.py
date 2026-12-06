@@ -1,170 +1,111 @@
-# load all *.csv files in the data/processed
+"""Train the expected goals model on the extracted shot features with MLJAR."""
+
+import argparse
+from glob import glob
 
 import pandas as pd
-from glob import glob
-import os
 from imblearn.under_sampling import RandomUnderSampler
-
-# train test split
-from sklearn.model_selection import train_test_split
-
-from supervised.automl import AutoML
 from sklearn.metrics import (
     accuracy_score,
+    f1_score,
     precision_score,
     recall_score,
-    f1_score,
     roc_auc_score,
 )
+from sklearn.model_selection import train_test_split
+from supervised.automl import AutoML
 
-
-# Load all CSV files in the data/processed directory
-list_files = glob("data/processed/**/*.csv", recursive=True)
-
-# Load all CSV files into a dictionary of DataFrames
-dfs = {file: pd.read_csv(file) for file in list_files}
-
-# Print the first 5 rows of each DataFrame
-# for file, df in dfs.items():
-#     print(f"\n{file}")
-#     print(df.head())
-
-# return {
-#     "distance_player_to_goal": self.distance_player_to_goal,
-#     "distance_player_to_goalkeeper": self.distance_player_to_goalkeeper,
-#     "distance_player_to_blocker": self.distance_player_to_blocker,
-#     "distance_player_to_nearst_opponent": self.distance_player_to_nearst_opponent,
-#     "id_nearst_opponent": self.id_nearst_opponent,
-#     "distance_player_to_nearest_teammate": self.distance_player_to_nearest_teammate,
-#     "id_nearest_teammate": self.id_nearest_teammate,
-#     "distance_goalkeeper_to_goal": self.distance_goalkeeper_to_goal,
-#     "angle_player_to_goal": self.angle_player_to_goal,
-#     "angle_ball_to_goal": self.angle_ball_to_goal,
-#     "num_opponents_between_player_and_goal": self.num_opponents_between_player_and_goal,
-#     "num_opponents_close_to_player": self.num_opponents_close_to_player,
-#     "home_advantage": self.home_advantage,
-#     "speed_player": self.speed_player,
-#     "speed_ball": self.speed_ball,
-# }
-
-
-features = [
-    "distance_player_to_goal",  # distance between player and the goal
+FEATURES = [
+    "distance_player_to_goal",  # distance between player and goal
     "distance_player_to_goalkeeper",  # distance between player and goalkeeper
     "distance_goalkeeper_to_goal",  # distance between goalkeeper and goal
-    "angle_player_to_goal",  # angle of the ball relative to the goal
-    # "angle_ball_to_goal",
-    # "speed_ball",  # speed of the ball when thrown
-    "speed_player",  # speed of the player
+    "angle_player_to_goal",  # angle of the player relative to the goal
+    "speed_player",  # speed of the player at the throw
     "distance_player_to_nearst_opponent",  # distance to the nearest defender
-    "distance_player_to_nearest_teammate",  # number of defenders close to the player
-    # "num_opponents_between_player_and_goal",  # number of defenders between player and goal
-    "num_opponents_close_to_player",  # number of defenders close to the player
-    "efficiency_shots_team",  # efficiency of the team in scoring goals
-    "efficiency_shots_player",  # efficiency of the player in scoring goals
-    "efficiency_goalkeeper",  # efficiency of the goalkeeper in saving goals
-    # "home_advantage",  # home advantage
+    "distance_player_to_nearest_teammate",  # distance to the nearest teammate
+    "num_opponents_close_to_player",  # defenders within 1.5 m
+    "efficiency_shots_team",  # team's scoring rate so far in the match
+    "efficiency_shots_player",  # player's scoring rate so far in the match
+    "efficiency_goalkeeper",  # goalkeeper's save rate so far in the match
 ]
 
-target_column = "event_type"  # target column to predict
+TARGET_COLUMN = "event_type"
 
-# Combine all DataFrames into a single DataFrame
-df = pd.concat(dfs.values(), ignore_index=True)
-
-# Filter for relevant events
-relevant_event_types = [
+RELEVANT_EVENT_TYPES = [
     "score_change",
     "shot_off_target",
     "shot_blocked",
     "shot_saved",
     "seven_m_missed",
 ]
-print()
-df = df[df["event_type"].isin(relevant_event_types)]
-
-# drop nan values
-df = df.dropna(subset=features + [target_column])
-
-# print length
-print(f"0. Length of DataFrame: {len(df)}")
-
-# "distance_player_goal" must be < 20m
-df = df[df["distance_player_to_goal"] < 20]
-
-print(f"1. Length of DataFrame: {len(df)}")
-
-# "distance_goalkeeper_goal" must be < 20m
-df = df[df["distance_goalkeeper_to_goal"] < 20]
-
-# print length
-print(f"2. Length of DataFrame after filtering: {len(df)}")
-
-# Select the features and target column
-X = df[features]
-y = df[target_column]
 
 
-# make y = 1 when event_type is 'score_changed', 0 otherwise
-y = y.apply(lambda x: 1 if x == "score_change" else 0)
-# print distribution of target column
-print(y.value_counts())
+def load_features(path_processed: str) -> pd.DataFrame:
+    """Load and filter the feature files of all processed games."""
+    list_files = glob(f"{path_processed}/**/*_features.csv", recursive=True)
+    if not list_files:
+        raise FileNotFoundError(f"No feature files in {path_processed}")
 
-sampling_strategy = 1
-rus = RandomUnderSampler(sampling_strategy=sampling_strategy)
-X_res, y_res = rus.fit_resample(X, y)
+    df = pd.concat(
+        (pd.read_csv(file) for file in list_files), ignore_index=True
+    )
+    df = df[df[TARGET_COLUMN].isin(RELEVANT_EVENT_TYPES)]
+    df = df.dropna(subset=FEATURES + [TARGET_COLUMN])
+    print(f"Shots with complete features: {len(df)}")
 
-# X_res = X
-# y_res = y
-
-# print distribution of target column
-print(y_res.value_counts())
-
-# Print the shape of the combined DataFrame
-print(f"\nCombined DataFrame shape: {df.shape}")
-
-
-X_train, X_test, y_train, y_test = train_test_split(
-    X_res, y_res, test_size=0.2, random_state=42
-)
-
-# potential output: ./data/processed/automl_1
-path_out = "./data/ml_stuff/automl_2"
-# check if exists, else increase the number
-# if os.path.exists(path_out):
-#     number = path_out.split("_")[-1]
-#     number = int(number) + 1
-#     path_out = path_out.split("_")[0] + "_" + str(number)
-
-automl = AutoML(
-    results_path=path_out,
-    algorithms=[
-        "Xgboost",
-        "CatBoost",
-        "Random Forest",
-    ],
-    total_time_limit=5 * 60,
-    # n_jobs=6,
-    explain_level=2,
-    mode="Explain",
-    random_state=42,
-)
-
-automl.fit(X_train, y_train)
+    # Shots from within 20 m with the goalkeeper within 20 m of the goal
+    df = df[df["distance_player_to_goal"] < 20]
+    df = df[df["distance_goalkeeper_to_goal"] < 20]
+    print(f"Shots after distance filter: {len(df)}")
+    return df
 
 
-# Predict the target values
-y_pred = automl.predict(X_test)
+def train(path_processed: str, path_out: str, time_limit_s: int) -> None:
+    df = load_features(path_processed)
 
-# Calculate the evaluation metrics
-accuracy = accuracy_score(y_test, y_pred)
-precision = precision_score(y_test, y_pred)
-recall = recall_score(y_test, y_pred)
-f1 = f1_score(y_test, y_pred)
-roc_auc = roc_auc_score(y_test, y_pred)
+    X = df[FEATURES]
+    y = (df[TARGET_COLUMN] == "score_change").astype(int)
+    print(y.value_counts())
 
-# Print the evaluation metrics
-print(f"\nAccuracy: {accuracy}")
-print(f"Precision: {precision}")
-print(f"Recall: {recall}")
-print(f"F1 Score: {f1}")
-print(f"ROC AUC: {roc_auc}")
+    # Balance goals and non-goals
+    rus = RandomUnderSampler(sampling_strategy=1, random_state=42)
+    X_res, y_res = rus.fit_resample(X, y)
+    print(y_res.value_counts())
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X_res, y_res, test_size=0.2, random_state=42, stratify=y_res
+    )
+
+    automl = AutoML(
+        results_path=path_out,
+        algorithms=["Xgboost", "CatBoost", "Random Forest"],
+        total_time_limit=time_limit_s,
+        explain_level=2,
+        mode="Explain",
+        random_state=42,
+    )
+    automl.fit(X_train, y_train)
+
+    y_pred = automl.predict(X_test)
+    y_proba = automl.predict_proba(X_test)[:, 1]
+
+    print(f"\nAccuracy: {accuracy_score(y_test, y_pred)}")
+    print(f"Precision: {precision_score(y_test, y_pred)}")
+    print(f"Recall: {recall_score(y_test, y_pred)}")
+    print(f"F1 Score: {f1_score(y_test, y_pred)}")
+    print(f"ROC AUC: {roc_auc_score(y_test, y_proba)}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--processed", default="data/processed")
+    parser.add_argument("--out", default="data/ml_stuff/automl")
+    parser.add_argument(
+        "--time-limit", type=int, default=5 * 60, help="seconds"
+    )
+    args = parser.parse_args()
+    train(args.processed, args.out, args.time_limit)
+
+
+if __name__ == "__main__":
+    main()

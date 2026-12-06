@@ -13,7 +13,6 @@ from bielemetrics_kinexon_api_wrapper import (
     fetch_team_ids,
     fetch_game_csv_data,
     fetch_event_ids,
-    load_credentials,
 )
 from sportradar import Handball
 
@@ -26,9 +25,6 @@ except ImportError:
         NextcloudConnector,
     )
 
-# argsparse
-import argparse
-
 
 class GameDataManager:
     def __init__(self, credentials: dict):
@@ -36,7 +32,13 @@ class GameDataManager:
         self.http = urllib3.PoolManager(
             cert_reqs="CERT_REQUIRED", ca_certs=certifi.where()
         )
-        self.nc_connector = NextcloudConnector(credentials)
+        # Nextcloud is an optional shared storage; without it, files are
+        # kept locally only.
+        self.nc_connector = (
+            NextcloudConnector(credentials)
+            if credentials.get("ENDPOINT_STORAGE_NEXTCLOUD")
+            else None
+        )
 
     @staticmethod
     def calculate_similarity(a: str, b: str) -> float:
@@ -96,10 +98,20 @@ class GameDataManager:
         path_local: str,
     ) -> None:
         """
-        Upload game data to Nextcloud.
+        Store game data locally and, if configured, upload it to Nextcloud.
         """
         game_info = self._extract_game_info(json_sportradar)
         filename_base = self._create_filename(game_info)
+
+        if self.nc_connector is None:
+            self._store_game_data_locally(
+                df_kinexon,
+                json_sportradar,
+                path_local,
+                game_info,
+                filename_base,
+            )
+            return
 
         gameday_path = (
             f"{self.nc_connector.path_base}/gameday_{game_info['gameday']}"
@@ -141,6 +153,34 @@ class GameDataManager:
             )
         except Exception as e:
             print(f"Failed to upload Kinexon data: {e}")
+
+    @staticmethod
+    def _store_game_data_locally(
+        df_kinexon: pd.DataFrame,
+        json_sportradar: dict,
+        path_local: str,
+        game_info: dict,
+        filename_base: str,
+    ) -> None:
+        """Write the game files into the local folder layout."""
+        path_gameday = os.path.join(
+            path_local, f"gameday_{game_info['gameday']}"
+        )
+        path_sportradar = os.path.join(path_gameday, "sportradar")
+        path_kinexon = os.path.join(path_gameday, "kinexon")
+        os.makedirs(path_sportradar, exist_ok=True)
+        os.makedirs(path_kinexon, exist_ok=True)
+
+        with open(
+            os.path.join(path_sportradar, f"{filename_base}_sportradar.json"),
+            "w",
+            encoding="utf-8",
+        ) as file:
+            json.dump(json_sportradar, file)
+        df_kinexon.to_csv(
+            os.path.join(path_kinexon, f"{filename_base}_kinexon.csv"),
+            index=False,
+        )
 
     def _extract_game_info(self, dict_sportradar: Dict) -> Dict[str, str]:
         """
@@ -185,6 +225,8 @@ class GameDataManager:
         """
         Check if data for the game already exists in Nextcloud.
         """
+        if self.nc_connector is None:
+            return False
         return self.nc_connector.check_file_exists(game_id)
 
     def download_kinexon_game_data(self, game_id: int) -> pd.DataFrame:
@@ -197,10 +239,6 @@ class GameDataManager:
             session, self.credentials["ENDPOINT_KINEXON_API"], game_id
         )
         session.close()
-
-        # Convert the CSV data to a DataFrame
-        df_kinexon = pd.read_csv(io.BytesIO(csv_data), delimiter=";")
-        # df_kinexon.to_csv(f"{game_id}_kinexon_debug_save.csv", index=False)
 
         if isinstance(csv_data, bytes):
             return pd.read_csv(io.BytesIO(csv_data), delimiter=";")
@@ -279,33 +317,30 @@ class GameDataManager:
         if not file_exists_locally:
             json_sportradar = self.download_sportradar_game_data(game_id_str)
 
-        kinexon_game_id = self.find_kinexon_game_id(json_sportradar)
-        file_exists_on_remote_storage = self.check_data_exists(game_id)
-        file_exists_locally = False
+        df_kinexon = None
         for file in list_files_local_kinexon:
             if str(game_id) in file:
                 df_kinexon = pd.read_csv(file)
-                file_exists_locally = True
+        if df_kinexon is not None:
+            return df_kinexon, json_sportradar
 
-        if (
-            kinexon_game_id
-            and not file_exists_on_remote_storage
-            and not file_exists_locally
-        ):
-            df_kinexon = self.download_kinexon_game_data(kinexon_game_id)
-
-            if save_to_storage:
-                self.store_and_upload_game_data(
-                    df_kinexon, json_sportradar, path_local=path_local
-                )
-        elif file_exists_on_remote_storage and not file_exists_locally:
+        if self.check_data_exists(game_id):
             print(
                 f"Data for game {game_id} exists. Downloading for local usage ..."
             )
-            df_kinexon, json_sportradar = self.download_stored_game_data(
+            return self.download_stored_game_data(
                 game_id, path_local=path_local
             )
 
+        kinexon_game_id = self.find_kinexon_game_id(json_sportradar)
+        if kinexon_game_id is None:
+            return pd.DataFrame(), json_sportradar
+
+        df_kinexon = self.download_kinexon_game_data(kinexon_game_id)
+        if save_to_storage:
+            self.store_and_upload_game_data(
+                df_kinexon, json_sportradar, path_local=path_local
+            )
         return df_kinexon, json_sportradar
 
     def list_downloadable_games_of_season(
@@ -324,12 +359,13 @@ class GameDataManager:
         # Filter for the desired season
         name_competition = "Bundesliga"
         id_competition = None
+        id_season = None
         for tournament in tournaments["competitions"]:
             if (
                 name_competition in tournament["name"]
                 and tournament["gender"] == "men"
             ):
-                print(f'Found competition: {tournament["name"]}')
+                print(f"Found competition: {tournament['name']}")
                 id_competition = tournament["id"]
                 # Fetch all seasons for current competition
                 seasons = client_sportradar.get_seasons_for_competition(
@@ -337,29 +373,25 @@ class GameDataManager:
                 ).json()
                 for season in seasons["seasons"]:
                     if wanted_season in season["name"]:
-                        print(f'Found season: {season["name"]}')
+                        print(f"Found season: {season['name']}")
                         id_season = season["id"]
                         break
 
-        # Fetch season summaries (divided into multiple requests if needed)
-        season_summaries0 = client_sportradar.get_season_summaries(
-            id_season, 0, 100
-        ).json()
-        season_summaries1 = client_sportradar.get_season_summaries(
-            id_season, 100, 100
-        ).json()
-        season_summaries2 = client_sportradar.get_season_summaries(
-            id_season, 200, 100
-        ).json()
-        season_summaries3 = client_sportradar.get_season_summaries(
-            id_season, 300, 100
-        ).json()
+        if id_season is None:
+            raise ValueError(f"Season {wanted_season} not found.")
 
-        # Concatenate the season summaries
-        season_summaries = season_summaries0
-        season_summaries["summaries"].extend(season_summaries1["summaries"])
-        season_summaries["summaries"].extend(season_summaries2["summaries"])
-        season_summaries["summaries"].extend(season_summaries3["summaries"])
+        # Fetch season summaries page by page
+        season_summaries = {"summaries": []}
+        start = 0
+        while True:
+            page = client_sportradar.get_season_summaries(
+                id_season, start, 100
+            ).json()
+            summaries = page.get("summaries", [])
+            season_summaries["summaries"].extend(summaries)
+            if len(summaries) < 100:
+                break
+            start += 100
 
         # Initialize a list to store game data
         game_data = []
@@ -391,29 +423,3 @@ class GameDataManager:
         df_games = pd.DataFrame(game_data)
 
         return df_games
-
-
-if __name__ == "__main__":
-    load_dotenv()
-    credentials = load_credentials()
-    game_manager = GameDataManager(credentials)
-
-    game_id = "sr:sport_event:42307423"
-    df_kinexon, json_sportradar = game_manager.download_game_data(
-        game_id, True, path_local="./data/raw"
-    )
-
-    # # get gameid from args
-    # parser = argparse.ArgumentParser()
-    # parser.add_argument("game_id", help="game id to download data for")
-    # args = parser.parse_args()
-
-    # game_id = args.game_id
-
-    # df_games = game_manager.list_downloadable_games_of_season("23/24")
-    # df_games.to_csv("games_23-24.csv", index=False)
-    # exit()
-
-    # now use subprocesses to download the data for each game
-
-    # game_id = "sr:sport_event:42307421"

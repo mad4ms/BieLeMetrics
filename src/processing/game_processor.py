@@ -1,21 +1,18 @@
 import os
-import io
-import json
 import sys
-from typing import Optional, Tuple, List, Dict
-from configparser import ConfigParser
-import glob
-import pandas as pd
-import argparse
 import warnings
+
+import pandas as pd
 
 # append the path of the src directory to sys.path
 sys.path.append(os.path.join(os.path.dirname(__file__), "../../"))
 
 from src.core.game import Game
 from src.core.game_event import GameEvent
-from src.core.game_event_features import GameEventFeatures
 
+from src.processing.helper_processing.helper_game_processing import (
+    RELEVANT_EVENT_TYPES,
+)
 from src.processing.helper_processing.visualization_event import (
     render_event,
     plot_event_syncing,
@@ -43,11 +40,13 @@ class GameProcessor:
         self.path_file_kinexon = path_file_kinexon
         self.game = Game(path_file_sportradar, path_file_kinexon)
 
-        # TODO proper implementation of result path
-        self.path_file_result = (
-            path_file_kinexon.replace("_kinexon.csv", "_features.csv")
-            .replace("raw/", "processed/")
-            .replace("raw\\", "processed/")
+        # data/raw/.../<game>_kinexon.csv -> data/processed/.../<game>_features.csv
+        path_kinexon = os.path.normpath(path_file_kinexon)
+        parts = path_kinexon.split(os.sep)
+        if "raw" in parts:
+            parts[len(parts) - 1 - parts[::-1].index("raw")] = "processed"
+        self.path_file_result = os.sep.join(parts).replace(
+            "_kinexon.csv", "_features.csv"
         )
         # Drawing the events
         self.plot_syncing = plot_syncing
@@ -71,12 +70,7 @@ class GameProcessor:
             dict_event,
         ) in self.game.dict_kinexon_path_by_event_id.items():
             # create game event object
-            game_event = GameEvent(
-                dict_event,
-                self.game.dict_kinexon_path_by_event_id[event_id][
-                    "path_kinexon"
-                ],
-            )
+            game_event = GameEvent(dict_event, dict_event.get("path_kinexon"))
             # set match id
             game_event.match_id = self.game.match_id
             # game_event.process_event()
@@ -100,15 +94,7 @@ class GameProcessor:
             # add match id to the dataframe
             df_game_event["match_id"] = self.game.match_id
 
-            relevant_event_types = [
-                "score_change",
-                "shot_off_target",
-                "shot_blocked",
-                "shot_saved",
-                "seven_m_missed",
-            ]
-
-            if df_game_event["event_type"].values[0] in relevant_event_types:
+            if df_game_event["event_type"].values[0] in RELEVANT_EVENT_TYPES:
                 df_result = pd.concat(
                     [df_result, df_game_event], ignore_index=True
                 )
@@ -118,24 +104,3 @@ class GameProcessor:
 
         # Save the game events to CSV
         df_result.to_csv(self.path_file_result, index=False)
-
-
-if __name__ == "__main__":
-
-    # parser = argparse.ArgumentParser()
-    # parser.add_argument("path_file_sportradar", help="path to sportradar file")
-    # parser.add_argument("path_file_kinexon", help="path to kinexon file")
-
-    # args = parser.parse_args()
-    # path_file_kinexon = args.path_file_kinexon
-    # path_file_sportradar = args.path_file_sportradar
-
-    # path_file_sportradar = "./data/raw/gameday_01/sportradar/2023-08-24_gd_01_id_42307421_teams_HCErlangen_vs_TSVHannover-Burgdorf_sportradar.json"
-    # path_file_kinexon = "./data/raw/gameday_01/kinexon/2023-08-24_gd_01_id_42307421_teams_HCErlangen_vs_TSVHannover-Burgdorf_kinexon.csv"
-
-    path_file_sportradar = "./data/raw/gameday_01/sportradar/2023-08-24_gd_01_id_42307423_teams_SGFlensburg-Handewitt_vs_HSVHamburg_sportradar.json"
-    path_file_kinexon = "./data/raw/gameday_01/kinexon/2023-08-24_gd_01_id_42307423_teams_SGFlensburg-Handewitt_vs_HSVHamburg_kinexon.csv"
-
-    #
-
-    game_processing = GameProcessor(path_file_sportradar, path_file_kinexon)

@@ -1,0 +1,42 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the paper."
+title: "BieLeMetrics: Expected Goals in Professional Handball"
+type: software
+license: MIT
+repository-code: "https://github.com/mad4ms/BieLeMetrics"
+authors:
+  - family-names: Adams
+    given-names: Michael
+    orcid: "https://orcid.org/0000-0002-4986-3654"
+  - family-names: David
+    given-names: Alexander
+    orcid: "https://orcid.org/0000-0002-2474-6312"
+  - family-names: Hesse
+    given-names: Marc
+    orcid: "https://orcid.org/0000-0002-9500-3284"
+  - family-names: Rückert
+    given-names: Ulrich
+    orcid: "https://orcid.org/0009-0000-0465-9441"
+preferred-citation:
+  type: conference-paper
+  title: "Expected Goals Prediction in Professional Handball using Synchronized Event and Positional Data"
+  authors:
+    - family-names: Adams
+      given-names: Michael
+    - family-names: David
+      given-names: Alexander
+    - family-names: Hesse
+      given-names: Marc
+    - family-names: Rückert
+      given-names: Ulrich
+  collection-title: "Proceedings of the 6th International Workshop on Multimedia Content Analysis in Sports"
+  conference:
+    name: "MMSports '23"
+    city: Ottawa
+    country: CA
+  publisher:
+    name: ACM
+  start: 83
+  end: 91
+  year: 2023
+  doi: "10.1145/3606038.3616152"

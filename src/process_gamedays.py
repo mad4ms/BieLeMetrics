@@ -1,119 +1,100 @@
-import subprocess
-import os
-from glob import glob
-import re
-from collections import defaultdict
-import platform
-import argparse
+"""Process all downloaded games, grouped by game day.
 
-import sys
+Sportradar and Kinexon files are paired by their match id, which both file
+names carry (``..._id_<match id>_...``).
+"""
+
+import argparse
 import os
+import re
+import sys
+from collections import defaultdict
+from glob import glob
+from typing import Dict, List, Optional
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../"))
 
-# Import the process_game function
-from src.process_game import process_game
+from src.process_game import process_game  # noqa: E402
 
-DEBUG_MODE = False
-id_game = ""
-
-START_AFTER_MODE = False
-START_AFTER_ID = ""
+PATTERN_MATCH_ID = re.compile(r"_id_(\d+)_")
+PATTERN_GAMEDAY = re.compile(r"_gd_(\d+)_")
 
 
-# Function to process a single game sequentially
-def process_game_sequential(path_file_sportradar: str, path_file_kinexon: str):
-    """Process a single game using the process_game script."""
+def extract_match_id(file_name: str) -> Optional[str]:
+    """Extract the match id from a file name."""
+    match = PATTERN_MATCH_ID.search(os.path.basename(file_name))
+    return match.group(1) if match else None
 
-    global START_AFTER_MODE  # Declare that you are using the global variable
 
-    if DEBUG_MODE:
-        if not id_game in path_file_sportradar:
-            print(
-                f"Skip game with Sportradar: {path_file_sportradar} and Kinexon: {path_file_kinexon}"
-            )
-            return
-        print(
-            f"Processing game with Sportradar: {path_file_sportradar} and Kinexon: {path_file_kinexon}"
+def extract_gameday(file_name: str) -> Optional[int]:
+    """Extract the game day number from a file name."""
+    match = PATTERN_GAMEDAY.search(os.path.basename(file_name))
+    return int(match.group(1)) if match else None
+
+
+def pair_game_files(
+    list_files_sportradar: List[str], list_files_kinexon: List[str]
+) -> Dict[int, List[Dict[str, str]]]:
+    """Pair Sportradar and Kinexon files of the same match, by game day."""
+    kinexon_by_match_id = {
+        extract_match_id(path): path for path in list_files_kinexon
+    }
+
+    games_by_gameday = defaultdict(list)
+    for path_sportradar in sorted(list_files_sportradar):
+        match_id = extract_match_id(path_sportradar)
+        path_kinexon = kinexon_by_match_id.get(match_id)
+        gameday = extract_gameday(path_sportradar)
+        if path_kinexon is None or gameday is None:
+            print(f"No Kinexon file for {path_sportradar}, skipped.")
+            continue
+        games_by_gameday[gameday].append(
+            {"sportradar": path_sportradar, "kinexon": path_kinexon}
         )
-
-    if START_AFTER_MODE:
-        if not START_AFTER_ID in path_file_sportradar:
-            return
-        else:
-            START_AFTER_MODE = False
-
-    process_game(path_file_sportradar, path_file_kinexon)
-    print(
-        f"Processed game with Sportradar: {path_file_sportradar} and Kinexon: {path_file_kinexon}"
-    )
-    # except Exception as e:
-    #     print(f"Failed to process game: {e}")
+    return dict(games_by_gameday)
 
 
-# Function to process all games for a specific game day sequentially
-def process_games_for_gameday(game_data):
-    """Process all games for a specific game day sequentially."""
-    for game in game_data:
-        process_game_sequential(game["sportradar"], game["kinexon"])
-
-
-# Function to extract gameday from filename
-def extract_gameday(file_name: str) -> int:
-    """Extract the gameday number from the file name using regex."""
-    match = re.search(r"_gd_(\d+)_", file_name)
-    if match:
-        return int(match.group(1))
-    return None
-
-
-# Function to process games by game day sequentially
-def run_sequential_processing_by_gameday(path_to_files, gameday: int = None):
-    """Finds files, groups them by gameday, and processes them sequentially."""
+def run_sequential_processing_by_gameday(
+    path_to_files: str, gameday: Optional[int] = None
+) -> None:
+    """Find the files of every game and process them game day by game day."""
     list_files_sportradar = glob(
         f"{path_to_files}/**/*sportradar.json", recursive=True
     )
     list_files_kinexon = glob(
         f"{path_to_files}/**/*kinexon.csv", recursive=True
     )
-
-    if gameday is not None:
-        list_files_sportradar = [
-            file for file in list_files_sportradar if f"_gd_{gameday}_" in file
-        ]
-        list_files_kinexon = [
-            file for file in list_files_kinexon if f"_gd_{gameday}_" in file
-        ]
-
     print(f"Found {len(list_files_sportradar)} Sportradar files")
     print(f"Found {len(list_files_kinexon)} Kinexon files")
 
-    # Create a mapping from gameday to list of game data
-    games_by_gameday = defaultdict(list)
-
-    # Pair the Sportradar and Kinexon files together and group them by gameday
-    for sportradar_file, kinexon_file in zip(
+    games_by_gameday = pair_game_files(
         list_files_sportradar, list_files_kinexon
-    ):
-        gameday = extract_gameday(sportradar_file)
-        if gameday is not None:
-            games_by_gameday[gameday].append(
-                {"sportradar": sportradar_file, "kinexon": kinexon_file}
-            )
+    )
+    if gameday is not None:
+        games_by_gameday = {gameday: games_by_gameday.get(gameday, [])}
 
-    # Sort the game days and process each gameday sequentially
-    for gameday in sorted(games_by_gameday.keys()):
-        game_data = games_by_gameday[gameday]
-        print(f"Starting processing for Game Day {gameday}")
-        process_games_for_gameday(game_data)
-        print(f"Completed processing for Game Day {gameday}\n")
+    for current_gameday in sorted(games_by_gameday):
+        print(f"Starting processing for game day {current_gameday}")
+        for game in games_by_gameday[current_gameday]:
+            process_game(game["sportradar"], game["kinexon"])
+            print(f"Processed {game['sportradar']} and {game['kinexon']}")
+        print(f"Completed processing for game day {current_gameday}\n")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "gameday",
+        nargs="?",
+        type=int,
+        help="game day to process (default: all)",
+    )
+    parser.add_argument(
+        "--path", default="data/raw", help="directory of the raw files"
+    )
+    args = parser.parse_args()
+    run_sequential_processing_by_gameday(args.path, args.gameday)
 
 
 if __name__ == "__main__":
-    # Path to the raw files directory
-    parser = argparse.ArgumentParser()
-    parser.add_argument("gameday", help="Gameday", type=str)
-    args = parser.parse_args()
-    gameday = args.gameday
-    path_to_files = "data/raw"
-    run_sequential_processing_by_gameday(path_to_files, gameday)
+    main()

@@ -1,9 +1,7 @@
+from typing import List, Optional, Tuple
+
 import pandas as pd
-import numpy as np
 from scipy.signal import find_peaks
-from typing import Optional, Tuple, List
-import matplotlib.pyplot as plt
-import math
 
 
 class ThrowEventDetector:
@@ -26,6 +24,7 @@ class ThrowEventDetector:
         self.attack_direction = attack_direction
         self.data_kinexon_event = data_kinexon_event.copy()
         self.id_player = id_player
+        self.id_ball = None
         self.event_time_throw = None
         self.data_kinexon_event_player_ball = None
         self.peaks = []
@@ -53,9 +52,12 @@ class ThrowEventDetector:
         if self.event_type not in relevant_event_types:
             return None
 
-        self.data_kinexon_event["time"] = pd.to_datetime(
-            self.data_kinexon_event["time"], dayfirst=True
-        )
+        if not pd.api.types.is_datetime64_any_dtype(
+            self.data_kinexon_event["time"]
+        ):
+            self.data_kinexon_event["time"] = pd.to_datetime(
+                self.data_kinexon_event["time"], format="ISO8601"
+            )
 
         # Extract ball id
         df_value_count_ball_ids = self.data_kinexon_event[
@@ -70,7 +72,7 @@ class ThrowEventDetector:
             print(
                 f"! No ball (league_id does not contain 'Ball' or 'ball') found for event {self.event_type}: ❌"
             )
-            # Check if field "number" contains 99 as it is the default value for the ball
+            # Number 99 is the default number of the ball sensor
             if self.data_kinexon_event["number"].eq(99).any():
                 self.id_ball = self.data_kinexon_event[
                     self.data_kinexon_event["number"] == 99
@@ -106,6 +108,7 @@ class ThrowEventDetector:
         self.peaks = self._clean_peaks(self.peaks)
 
         if len(self.peaks) == 0:
+            self.peaks = []
             print(f"! No peaks found for event {self.event_type}: ❌")
             return None, None, None
 
@@ -121,14 +124,18 @@ class ThrowEventDetector:
 
     def _merge_player_and_ball_data(self) -> pd.DataFrame:
         """Merge player and ball data based on time."""
-        data_kinexon_event_player = self.data_kinexon_event[
-            self.data_kinexon_event["league_id"]
-            == self.id_player.split(":")[-1]
-        ][["time", "pos_x", "pos_y"]]
+        data_kinexon_event_player = (
+            self.data_kinexon_event[
+                self.data_kinexon_event["league_id"]
+                == self.id_player.split(":")[-1]
+            ][["time", "pos_x", "pos_y"]]
+            .sort_values("time")
+            .reset_index(drop=True)
+        )
 
         data_kinexon_event_ball = self.data_kinexon_event[
             self.data_kinexon_event["league_id"] == self.id_ball
-        ][["time", "pos_x", "pos_y"]]
+        ][["time", "pos_x", "pos_y"]].sort_values("time")
 
         # Merge the player and ball data
         return pd.merge_asof(
@@ -251,9 +258,7 @@ class ThrowEventDetector:
                     "smoothed_pos_x_ball"
                 ].diff()
                 < 0
-            ).astype(
-                int
-            )
+            ).astype(int)
         else:
             # If the goal is to the right of the ball, check if the ball is moving right (x increasing)
             self.data_kinexon_event_player_ball[
@@ -263,9 +268,7 @@ class ThrowEventDetector:
                     "smoothed_pos_x_ball"
                 ].diff()
                 > 0
-            ).astype(
-                int
-            )
+            ).astype(int)
 
         # Combine direction check with smoothed distance change to refine the condition
         self.data_kinexon_event_player_ball["ball_moving_towards_goal"] = (

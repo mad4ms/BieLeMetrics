@@ -1,6 +1,5 @@
 import pandas as pd
 import os
-import math
 import sys
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../../"))
@@ -9,8 +8,7 @@ from src.core.game_event_features import GameEventFeatures
 from src.processing.helper_processing.helper_game_throw_detector import (
     ThrowEventDetector,
 )
-
-import time
+from src.utils.time_utils import utc_to_local_naive
 
 
 class GameEvent:
@@ -57,6 +55,12 @@ class GameEvent:
 
         self.dict_features = {}
 
+        # Shot features, set by GameEventFeatures
+        self.distance_player_to_goal = None
+        self.distance_goalkeeper_to_goal = None
+        self.angle_ball_to_goal = None
+        self.speed_ball = None
+
         # Initialize event metadata
         self._init_metadata_event_sportradar()
 
@@ -67,8 +71,11 @@ class GameEvent:
         print(
             f"> New event {self.event_id} type: {self.event_type} - Score: {self.home_score}-{self.away_score} - Event time: {self.event_time_tagged} - Player: {self.name_player} (Team: {self.name_team_attack}) - Goalkeeper: {self.name_goalkeeper} (Team: {self.name_team_defense})"
         )
+        length_scene = (
+            0 if self.df_kinexon_event is None else len(self.df_kinexon_event)
+        )
         print(
-            f"\t> Length positional data: {len(self.df_kinexon_event)} in file: {self.path_to_kinexon_scene}"
+            f"\t> Length positional data: {length_scene} in file: {self.path_to_kinexon_scene}"
         )
 
         # Check metadata
@@ -93,6 +100,8 @@ class GameEvent:
         ]
 
         if self.event_type not in relevant_event_types:
+            return
+        if self.df_kinexon_event is None or self.df_kinexon_event.empty:
             return
         # Initialize the throw detector
         throw_detector = ThrowEventDetector(
@@ -123,10 +132,6 @@ class GameEvent:
                     f"\t> Throw time check: {self.event_time_throw} - Event time: {self.event_time_start} - Difference: {diff_throw.total_seconds()} s ✅"
                 )
 
-        self.df_kinexon_event["time"] = pd.to_datetime(
-            self.df_kinexon_event["time"], dayfirst=True
-        )
-
         # Extract throw moment
         self.df_moment_throw = self.df_kinexon_event[
             self.df_kinexon_event["time"] == self.event_time_throw
@@ -142,6 +147,8 @@ class GameEvent:
         feature_calculator.calculate_features()
 
         self.dict_features = feature_calculator.get_features()
+        for name, value in self.dict_features.items():
+            setattr(self, name, value)
 
     def _init_metadata_throw(self) -> None:
         """Initialize the metadata of the throw event."""
@@ -172,21 +179,19 @@ class GameEvent:
             return
 
         # Extract the player and ball data
-        self.throw_player_pos_x = self.df_moment_throw[
+        df_player = self.df_moment_throw[
             self.df_moment_throw["league_id"] == id_player
-        ]["pos_x"].values[0]
-
-        self.throw_player_pos_y = self.df_moment_throw[
-            self.df_moment_throw["league_id"] == id_player
-        ]["pos_y"].values[0]
-
-        self.throw_ball_pos_x = self.df_moment_throw[
+        ]
+        df_ball = self.df_moment_throw[
             self.df_moment_throw["league_id"] == self.id_ball
-        ]["pos_x"].values[0]
+        ]
+        if df_player.empty or df_ball.empty:
+            return
 
-        self.throw_ball_pos_y = self.df_moment_throw[
-            self.df_moment_throw["league_id"] == self.id_ball
-        ]["pos_y"].values[0]
+        self.throw_player_pos_x = df_player["pos_x"].values[0]
+        self.throw_player_pos_y = df_player["pos_y"].values[0]
+        self.throw_ball_pos_x = df_ball["pos_x"].values[0]
+        self.throw_ball_pos_y = df_ball["pos_y"].values[0]
 
         # Check if the blocker id exists
         if self.id_blocker:
@@ -231,10 +236,8 @@ class GameEvent:
         self.event_id = self.event.get("id")
         self.event_type = self.event.get("type")
 
-        # Convert 'time' to a pandas Timestamp and add 2 hours to convert to CET
-        self.event_time_tagged = pd.to_datetime(
-            self.event.get("time")
-        ).replace(tzinfo=None) + pd.Timedelta(hours=2)
+        # Tagged time in local time, the clock of the tracking data
+        self.event_time_tagged = utc_to_local_naive(self.event.get("time"))
 
         # Subtracting 15 seconds from event_time_tagged to get the event start time
         self.event_time_start = self.event_time_tagged - pd.Timedelta(
@@ -358,19 +361,22 @@ class GameEvent:
 
     def _init_metadata_event_kinexon(self) -> None:
         """Initialize Kinexon metadata from the event dictionary."""
-        if os.path.exists(self.path_to_kinexon_scene):
+        if self.path_to_kinexon_scene and os.path.exists(
+            self.path_to_kinexon_scene
+        ):
             self.df_kinexon_event = pd.read_csv(self.path_to_kinexon_scene)
+            self.df_kinexon_event["time"] = pd.to_datetime(
+                self.df_kinexon_event["time"], format="ISO8601"
+            )
+            self.df_kinexon_event["league_id"] = self.df_kinexon_event[
+                "league_id"
+            ].astype(str)
         else:
             self.df_kinexon_event = None
 
     def _check_and_insert_ball_speed(self) -> None:
         """Check if the ball speed is available and insert it into the dictionary."""
         if self.df_kinexon_event is not None:
-            # Ensure league_id is a string
-            self.df_kinexon_event["league_id"] = self.df_kinexon_event[
-                "league_id"
-            ].astype(str)
-
             # Filter the ball rows
             df_ball = self.df_kinexon_event[
                 self.df_kinexon_event["league_id"].str.contains(
@@ -379,48 +385,26 @@ class GameEvent:
             ].copy()
 
             if not df_ball.empty:
-                # Ensure time is in datetime format
-                self.df_kinexon_event["time"] = pd.to_datetime(
-                    self.df_kinexon_event["time"],
-                    errors="coerce",
-                    dayfirst=True,
-                )
-                df_ball["time"] = pd.to_datetime(
-                    df_ball["time"], errors="coerce", dayfirst=True
-                )
-
-                df_ball = df_ball.sort_values(by="time").reset_index(drop=True)
-
-                # Calculate distance between consecutive points
-                df_ball["distance"] = (
-                    (df_ball["pos_x"].diff()) ** 2
-                    + (df_ball["pos_y"].diff()) ** 2
+                # Speed per ball sensor from consecutive positions
+                df_ball = df_ball.sort_values(by=["league_id", "time"])
+                grouped = df_ball.groupby("league_id")
+                distance = (
+                    grouped["pos_x"].diff() ** 2 + grouped["pos_y"].diff() ** 2
                 ) ** 0.5
-
-                # Calculate time difference in seconds
-                df_ball["time_diff"] = (
-                    df_ball["time"].diff().dt.total_seconds()
+                time_diff = grouped["time"].diff().dt.total_seconds()
+                speed = (distance / time_diff).replace(
+                    [float("inf"), -float("inf")], float("nan")
                 )
-
-                # Calculate speed
-                df_ball["speed"] = df_ball["distance"] / df_ball["time_diff"]
-                df_ball["speed"] = df_ball["speed"].fillna(0)
-
-                # Only update the speed for ball entries
-                self.df_kinexon_event.loc[
-                    self.df_kinexon_event["league_id"].str.contains(
-                        "ball|Ball", case=False
-                    ),
-                    "speed",
-                ] = df_ball["speed"].values
+                self.df_kinexon_event.loc[df_ball.index, "speed"] = (
+                    speed.fillna(0)
+                )
 
     def _check_meta_data(self) -> None:
         """Check if the metadata is correct."""
         # Check the time difference between the event and the kinexon data
         if self.df_kinexon_event is not None:
             diff = (
-                pd.to_datetime(self.df_kinexon_event["time"].iloc[0])
-                - self.event_time_start
+                self.df_kinexon_event["time"].iloc[0] - self.event_time_start
             )
             if diff.total_seconds() > 15 or diff.total_seconds() < -15:
                 print(
@@ -479,46 +463,3 @@ class GameEvent:
     def __str__(self) -> str:
         """String representation of the GameEvent object."""
         return f"GameEvent({self.event_id}, {self.event_type}, {self.event_time_tagged}, {self.home_score}-{self.away_score})"
-
-
-if __name__ == "__main__":
-    # Test the GameEvent class
-    path_to_kinexon_scene = (
-        "./data/events/match_42307421/event_1525662873_positions.csv"
-    )
-    event = {
-        "id": "1234",
-        "type": "throw",
-        "time": "2022-01-01 12:00:00",
-        "match_time": "12:34",
-        "match_clock": "12:34",
-        "attack_direction": "right",
-        "competitor": "home",
-        "home_score": 0,
-        "away_score": 0,
-        "player": {"id": "player1", "name": "Player 1"},
-        "shot_type": "jump shot",
-        "players": [
-            {"type": "shot", "id": "player1", "name": "Player 1"},
-            {"type": "blocked", "id": "player2", "name": "Player 2"},
-            {"type": "saved", "id": "player3", "name": "Player 3"},
-            {"type": "goalkeeper", "id": "player4", "name": "Player 4"},
-        ],
-        "suspension_minutes": 2,
-        "scorer": {"id": "player1", "name": "Player 1"},
-        "method": "jump shot",
-        "zone": "left wing",
-        "assists": [{"id": "player2", "name": "Player 2"}],
-        "outcome": "goal",
-        "period": 1,
-        "break_name": "timeout",
-        "team_home": "Team A",
-        "team_away": "Team B",
-        "gameday": "2022-01-01",
-        "competition_name": "Test Competition",
-    }
-
-    game_event = GameEvent(event, path_to_kinexon_scene)
-    print(game_event.to_dict())
-    print(game_event)
-    print("GameEvent class test completed.")
